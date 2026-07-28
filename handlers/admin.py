@@ -243,16 +243,32 @@ async def adm_cat_open(call: CallbackQuery, callback_data: AdmCatCB, state: FSMC
     await call.answer()
 
 
-def product_card(product) -> str:
+async def product_card(product) -> str:
     stock = "♾ бесконечно" if product["ptype"] == "infinite" else f"{product['stock']} шт."
-    return (
+    head = (
         f"🛍 <b>{esc(product['title'])}</b>\n\n"
         f"📝 {esc(product['description']) or '<i>без описания</i>'}\n\n"
         f"💰 Цена: <b>{money(product['price'])}</b>\n"
         f"🏷 Тип: {db.TYPE_NAMES.get(product['ptype'], product['ptype'])}\n"
         f"📦 Остаток: {stock}\n"
         f"🔘 Статус: {'в продаже' if product['is_active'] else 'снят с продажи'}\n\n"
-        f"📤 <b>Выдаётся покупателю:</b>\n<code>{esc(product['content']) or '—'}</code>"
+    )
+
+    if product["ptype"] != "multi":
+        return head + (
+            f"📤 <b>Выдаётся покупателю:</b>\n<code>{esc(product['content']) or '—'}</code>"
+        )
+
+    items = await db.get_items(product["id"])
+    sold = await db.sold_count(product["id"])
+    shown = "\n".join(
+        f"{i}. <code>{esc(item['content'])}</code>" for i, item in enumerate(items[:10], 1)
+    )
+    if len(items) > 10:
+        shown += f"\n…и ещё {len(items) - 10} шт."
+    return head + (
+        f"📤 <b>Единицы товара</b> (продано: {sold}, выдаются по одной "
+        f"в порядке загрузки):\n{shown or '<i>остаток пуст</i>'}"
     )
 
 
@@ -263,7 +279,7 @@ async def adm_prod_open(call: CallbackQuery, callback_data: AdmProdCB, state: FS
     if product is None:
         await call.answer("Товар не найден.", show_alert=True)
         return
-    await safe_edit(call.message, product_card(product), ikb.adm_product_kb(product))
+    await safe_edit(call.message, await product_card(product), ikb.adm_product_kb(product))
     await call.answer()
 
 
@@ -271,7 +287,7 @@ async def adm_prod_open(call: CallbackQuery, callback_data: AdmProdCB, state: FS
 async def adm_prod_toggle(call: CallbackQuery, callback_data: AdmProdCB) -> None:
     await db.toggle_product(callback_data.id)
     product = await db.get_product(callback_data.id)
-    await safe_edit(call.message, product_card(product), ikb.adm_product_kb(product))
+    await safe_edit(call.message, await product_card(product), ikb.adm_product_kb(product))
     await call.answer("Статус изменён")
 
 
@@ -326,7 +342,7 @@ async def new_prod_price(message: Message, state: FSMContext) -> None:
     await message.answer(
         "Выберите <b>тип товара</b>:\n\n"
         "1️⃣ <b>Одноразовый</b> — исчезнет сразу после первой продажи\n"
-        "🔢 <b>Многоразовый</b> — количество задаёте вы\n"
+        "🔢 <b>Многоразовый</b> — запас единиц, каждому покупателю выдаётся своя\n"
         "♾ <b>Бесконечный</b> — продаётся, пока вы не удалите его вручную",
         reply_markup=ikb.adm_types_kb(),
     )
@@ -335,12 +351,18 @@ async def new_prod_price(message: Message, state: FSMContext) -> None:
 @router.callback_query(NewProduct.ptype, AdmTypeCB.filter())
 async def new_prod_type(call: CallbackQuery, callback_data: AdmTypeCB, state: FSMContext) -> None:
     await state.update_data(ptype=callback_data.ptype)
+    await state.set_state(NewProduct.content)
     if callback_data.ptype == "multi":
-        await state.set_state(NewProduct.stock)
-        await call.message.answer("Отправьте <b>количество</b> товара (целое число):")
+        await state.update_data(stock=0)
+        await call.message.answer(
+            "Шаг 5 — отправьте <b>единицы товара, каждая строка — отдельная "
+            "единица</b> (ключ, аккаунт, код).\n\n"
+            "Количество в наличии станет равно числу строк. Каждый покупатель "
+            "получит свою строку — первая продажа заберёт первую, вторая "
+            "вторую, и так далее."
+        )
     else:
         await state.update_data(stock=1 if callback_data.ptype == "single" else -1)
-        await state.set_state(NewProduct.content)
         await call.message.answer(
             "Шаг 5 — отправьте <b>данные, которые получит покупатель</b> "
             "(ключ, логин:пароль, ссылка, инструкция):"
@@ -348,24 +370,18 @@ async def new_prod_type(call: CallbackQuery, callback_data: AdmTypeCB, state: FS
     await call.answer()
 
 
-@router.message(NewProduct.stock, F.text)
-async def new_prod_stock(message: Message, state: FSMContext) -> None:
-    if not message.text.strip().isdigit() or int(message.text.strip()) < 1:
-        await message.answer("❌ Нужно целое число больше нуля. Попробуйте ещё раз:")
-        return
-    await state.update_data(stock=int(message.text.strip()))
-    await state.set_state(NewProduct.content)
-    await message.answer(
-        "Шаг 5 — отправьте <b>данные, которые получит покупатель</b> "
-        "(ключ, логин:пароль, ссылка, инструкция):"
-    )
-
-
 @router.message(NewProduct.content, F.text)
 async def new_prod_save(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
-    await state.clear()
 
+    items = None
+    if data["ptype"] == "multi":
+        items = [line.strip() for line in message.text.splitlines() if line.strip()]
+        if not items:
+            await message.answer("❌ Не нашёл ни одной строки с товаром. Попробуйте ещё раз:")
+            return
+
+    await state.clear()
     await db.add_product(
         cat_id=data["cat_id"],
         title=data["title"],
@@ -373,11 +389,17 @@ async def new_prod_save(message: Message, state: FSMContext) -> None:
         price=data["price"],
         ptype=data["ptype"],
         stock=data["stock"],
-        content=message.text,
+        content=message.text if items is None else "",
+        items=items,
     )
     log.success(f"Добавлен товар «{data['title']}» за {data['price']}")
 
-    stock = "♾ бесконечно" if data["ptype"] == "infinite" else f"{data['stock']} шт."
+    if data["ptype"] == "infinite":
+        stock = "♾ бесконечно"
+    elif items is not None:
+        stock = f"{len(items)} шт. (по числу строк)"
+    else:
+        stock = "1 шт."
     await message.answer(
         f"✅ Товар внесён в базу и готов к автовыдаче.\n\n"
         f"🛍 {esc(data['title'])}\n"
@@ -401,6 +423,8 @@ FIELD_PROMPTS = {
     "content": "Отправьте новые <b>данные для выдачи покупателю</b>:",
     "stock": "Отправьте новый <b>остаток</b> (целое число, "
              "<code>-1</code> = бесконечный товар):",
+    "refill": "Отправьте <b>новые единицы товара, каждая строка — отдельная "
+              "единица</b>. Они добавятся к текущему остатку:",
 }
 
 
@@ -416,6 +440,18 @@ async def adm_prod_edit(call: CallbackQuery, callback_data: AdmProdCB, state: FS
 async def adm_prod_edit_save(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     field, product_id = data["field"], data["product_id"]
+
+    if field == "refill":
+        items = [line.strip() for line in message.text.splitlines() if line.strip()]
+        if not items:
+            await message.answer("❌ Не нашёл ни одной строки с товаром. Попробуйте ещё раз:")
+            return
+        await state.clear()
+        left = await db.add_items(product_id, items)
+        product = await db.get_product(product_id)
+        await message.answer(f"✅ Добавлено единиц: {len(items)}. Теперь в наличии: {left}.")
+        await message.answer(await product_card(product), reply_markup=ikb.adm_product_kb(product))
+        return
 
     value = message.text if field == "content" else message.text.strip()
     if field == "price":
@@ -443,7 +479,7 @@ async def adm_prod_edit_save(message: Message, state: FSMContext) -> None:
 
     product = await db.get_product(product_id)
     await message.answer("✅ Изменения сохранены.")
-    await message.answer(product_card(product), reply_markup=ikb.adm_product_kb(product))
+    await message.answer(await product_card(product), reply_markup=ikb.adm_product_kb(product))
 
 
 @router.callback_query(ConfirmCB.filter())

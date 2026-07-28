@@ -18,7 +18,6 @@ class NewProduct(StatesGroup):
     description = State()
     price = State()
     ptype = State()
-    stock = State()
     content = State()
 
 

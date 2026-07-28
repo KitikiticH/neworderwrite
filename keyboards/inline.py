@@ -184,9 +184,13 @@ def adm_product_kb(product) -> InlineKeyboardMarkup:
     kb.button(text="✏️ Название", callback_data=AdmProdCB(action="edit", id=pid, field="title"))
     kb.button(text="✏️ Описание", callback_data=AdmProdCB(action="edit", id=pid, field="description"))
     kb.button(text="💰 Цена", callback_data=AdmProdCB(action="edit", id=pid, field="price"))
-    kb.button(text="📤 Выдаваемые данные", callback_data=AdmProdCB(action="edit", id=pid, field="content"))
-    kb.button(text="🔢 Количество", callback_data=AdmProdCB(action="edit", id=pid, field="stock"))
-    kb.adjust(2, 2, 1)
+    if product["ptype"] == "multi":
+        kb.button(text="➕ Пополнить остаток", callback_data=AdmProdCB(action="edit", id=pid, field="refill"))
+        kb.adjust(2, 2)
+    else:
+        kb.button(text="📤 Выдаваемые данные", callback_data=AdmProdCB(action="edit", id=pid, field="content"))
+        kb.button(text="🔢 Количество", callback_data=AdmProdCB(action="edit", id=pid, field="stock"))
+        kb.adjust(2, 2, 1)
     kb.row()
     kb.button(
         text="⏸ Снять с продажи" if product["is_active"] else "▶️ Вернуть в продажу",

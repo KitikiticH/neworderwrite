@@ -56,6 +56,14 @@ CREATE TABLE IF NOT EXISTS orders (
     closed_at      TEXT
 );
 
+CREATE TABLE IF NOT EXISTS product_items (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    content    TEXT    NOT NULL,
+    order_id   INTEGER,
+    sold_at    TEXT
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
@@ -65,6 +73,7 @@ CREATE INDEX IF NOT EXISTS idx_cat_game    ON categories(game_id);
 CREATE INDEX IF NOT EXISTS idx_prod_cat    ON products(category_id);
 CREATE INDEX IF NOT EXISTS idx_order_user  ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_order_state ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_items_prod  ON product_items(product_id);
 """
 
 MIGRATIONS = [
@@ -110,6 +119,22 @@ async def _migrate() -> None:
             columns = {row[1] for row in await cur.fetchall()}
         if column not in columns:
             await _conn.execute(statement)
+
+    async with _conn.execute(
+        """
+        SELECT p.id, p.stock, p.content FROM products p
+        WHERE p.ptype = 'multi' AND p.stock > 0
+          AND NOT EXISTS (SELECT 1 FROM product_items i WHERE i.product_id = p.id)
+        """
+    ) as cur:
+        legacy = await cur.fetchall()
+    for row in legacy:
+        for _ in range(row[1]):
+            await _conn.execute(
+                "INSERT INTO product_items (product_id, content) VALUES (?, ?)",
+                (row[0], row[2]),
+            )
+
     await _conn.commit()
 
 
@@ -266,9 +291,14 @@ async def get_product(product_id: int) -> aiosqlite.Row | None:
 
 async def add_product(
     cat_id: int, title: str, description: str, price: float,
-    ptype: str, stock: int, content: str,
+    ptype: str, stock: int, content: str, items: list[str] | None = None,
 ) -> int:
-    return await _execute(
+    if ptype == "multi":
+        items = items or [content] * stock
+        stock = len(items)
+        content = ""
+
+    product_id = await _execute(
         """
         INSERT INTO products
             (category_id, title, description, price, content, ptype, stock, created_at)
@@ -276,6 +306,47 @@ async def add_product(
         """,
         (cat_id, title, description, price, content, ptype, stock, now()),
     )
+
+    if ptype == "multi":
+        for item in items:
+            await _execute(
+                "INSERT INTO product_items (product_id, content) VALUES (?, ?)",
+                (product_id, item),
+            )
+    return product_id
+
+
+async def get_items(product_id: int, only_available: bool = True) -> list[aiosqlite.Row]:
+    sql = "SELECT * FROM product_items WHERE product_id = ?"
+    if only_available:
+        sql += " AND order_id IS NULL"
+    return await _fetchall(sql + " ORDER BY id", (product_id,))
+
+
+async def sold_count(product_id: int) -> int:
+    row = await _fetchone(
+        "SELECT COUNT(*) AS c FROM product_items WHERE product_id = ? AND order_id IS NOT NULL",
+        (product_id,),
+    )
+    return row["c"] if row else 0
+
+
+async def _sync_stock(product_id: int) -> int:
+    left = len(await get_items(product_id))
+    await _execute(
+        "UPDATE products SET stock = ?, is_active = ? WHERE id = ?",
+        (left, int(left > 0), product_id),
+    )
+    return left
+
+
+async def add_items(product_id: int, items: list[str]) -> int:
+    for item in items:
+        await _execute(
+            "INSERT INTO product_items (product_id, content) VALUES (?, ?)",
+            (product_id, item),
+        )
+    return await _sync_stock(product_id)
 
 
 async def update_product(product_id: int, field: str, value) -> None:
@@ -295,6 +366,13 @@ async def set_stock(product_id: int, value: int) -> None:
         "UPDATE products SET stock = ?, ptype = ?, is_active = ? WHERE id = ?",
         (value, ptype, int(value != 0), product_id),
     )
+    if ptype == "multi":
+        product = await get_product(product_id)
+        await _execute(
+            "DELETE FROM product_items WHERE product_id = ? AND order_id IS NULL",
+            (product_id,),
+        )
+        await add_items(product_id, [product["content"]] * value)
 
 
 async def toggle_product(product_id: int) -> None:
@@ -307,27 +385,34 @@ async def del_product(product_id: int) -> None:
     await _execute("DELETE FROM products WHERE id = ?", (product_id,))
 
 
-async def take_stock(product_id: int) -> bool:
+async def take_unit(product_id: int, order_id: int) -> str | None:
     product = await get_product(product_id)
     if product is None:
-        return False
+        return None
 
     if product["ptype"] == "infinite":
-        return True
-
-    if product["stock"] <= 0:
-        return False
+        return product["content"]
 
     if product["ptype"] == "single":
+        if product["stock"] <= 0:
+            return None
         await _execute("DELETE FROM products WHERE id = ?", (product_id,))
-        return True
+        return product["content"]
 
-    left = product["stock"] - 1
-    await _execute(
-        "UPDATE products SET stock = ?, is_active = ? WHERE id = ?",
-        (left, int(left > 0), product_id),
+    item = await _fetchone(
+        "SELECT id, content FROM product_items "
+        "WHERE product_id = ? AND order_id IS NULL ORDER BY id LIMIT 1",
+        (product_id,),
     )
-    return True
+    if item is None:
+        return None
+
+    await _execute(
+        "UPDATE product_items SET order_id = ?, sold_at = ? WHERE id = ?",
+        (order_id, now(), item["id"]),
+    )
+    await _sync_stock(product_id)
+    return item["content"]
 
 
 async def create_order(user_row_id: int, product: aiosqlite.Row) -> int:

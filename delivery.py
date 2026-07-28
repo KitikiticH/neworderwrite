@@ -25,16 +25,17 @@ async def deliver(bot: Bot, order_id: int) -> tuple[bool, str]:
     product = await db.get_product(order["product_id"]) if order["product_id"] else None
     if product is None:
         return False, "Товар удалён из базы — выдать нечего."
-    if not await db.take_stock(product["id"]):
+    content = await db.take_unit(product["id"], order_id)
+    if content is None:
         return False, "Товар закончился, выдать нечего."
 
-    await db.set_order_status(order_id, "confirmed", content=product["content"])
+    await db.set_order_status(order_id, "confirmed", content=content)
     await bot.send_message(
         order["tg_id"],
         f"✅ <b>Оплата заказа #{order['id']} подтверждена!</b>\n\n"
         f"🛍 {esc(order['product_title'])}\n"
         f"💰 {money(order['price'])}\n\n"
-        f"📤 <b>Ваш товар:</b>\n<code>{esc(product['content'])}</code>\n\n"
+        f"📤 <b>Ваш товар:</b>\n<code>{esc(content)}</code>\n\n"
         "Спасибо за покупку! Заказ сохранён в разделе «Мой кабинет».",
     )
     log.success(f"Заказ #{order_id} подтверждён, товар выдан")
