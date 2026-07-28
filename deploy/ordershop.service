@@ -1,0 +1,33 @@
+[Unit]
+Description=Order Shop Telegram bot
+Documentation=file:///opt/ordershop/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ordershop
+Group=ordershop
+WorkingDirectory=/opt/ordershop
+ExecStart=/opt/ordershop/venv/bin/python /opt/ordershop/main.py
+Environment=PYTHONUNBUFFERED=1
+
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/opt/ordershop
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ordershop
+
+[Install]
+WantedBy=multi-user.target
