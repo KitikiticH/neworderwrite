@@ -1,7 +1,6 @@
 import json
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import BaseFilter, Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, FSInputFile, Message
@@ -22,7 +21,8 @@ from states import (
     NewGame, NewProduct, SearchUser,
 )
 from utils import (
-    ITEM_SEPARATOR, check_key, esc, money, preview, read_key, rotate_key, split_items,
+    ITEM_SEPARATOR, check_key, esc, money, preview, read_key, rotate_key,
+    safe_edit, split_items,
 )
 
 auth_router = Router()
@@ -78,14 +78,6 @@ def items_note(text: str, count: int) -> str:
 async def adm_button(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(MENU_TITLE, reply_markup=ikb.admin_menu_kb())
-
-
-async def safe_edit(message: Message, text: str, markup=None) -> None:
-    try:
-        await message.edit_text(text, reply_markup=markup)
-    except TelegramBadRequest as exc:
-        if "message is not modified" not in str(exc):
-            raise
 
 
 async def send_long(message: Message, text: str, markup=None) -> None:

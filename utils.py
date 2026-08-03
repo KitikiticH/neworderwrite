@@ -5,8 +5,17 @@ from html import escape
 
 import aiohttp
 import certifi
+from aiogram.exceptions import TelegramBadRequest
 
 from config import ADM_KEY_FILE, CURRENCY
+
+
+async def safe_edit(message, text: str, markup=None) -> None:
+    try:
+        await message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc):
+            raise
 
 SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 

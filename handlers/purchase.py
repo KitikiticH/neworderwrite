@@ -8,7 +8,7 @@ from delivery import deliver, notify_admins, reject
 from keyboards import inline as ikb
 from logger import log
 from payments import platega
-from utils import esc, money
+from utils import esc, money, safe_edit
 
 router = Router()
 
@@ -94,10 +94,11 @@ async def start_platega(call: CallbackQuery, order, bot: Bot, method: str = "") 
         )
     except platega.PlategaError as exc:
         log.error(f"Platega: не удалось создать счёт по заказу #{order['id']}: {exc}")
-        await call.message.edit_text(
-            f"⚠️ Не удалось создать счёт на оплату.\n\n"
-            f"Выберите другой способ или напишите в тех. поддержку.",
-            reply_markup=ikb.methods_kb(order["id"], await db.payment_methods()),
+        await safe_edit(
+            call.message,
+            "⚠️ Не удалось создать счёт на оплату.\n\n"
+            "Выберите другой способ или напишите в тех. поддержку.",
+            ikb.methods_kb(order["id"], await db.payment_methods()),
         )
         return
 
@@ -115,7 +116,7 @@ async def start_platega(call: CallbackQuery, order, bot: Bot, method: str = "") 
         f"💳 Способ: <b>{db.method_name(f'api{method}' if method else 'api')}</b>{tail}\n\n"
         "Нажмите «Перейти к оплате», оплатите счёт — товар придёт сюда "
         "автоматически сразу после подтверждения платежа.",
-        reply_markup=ikb.platega_kb(order["id"], result["redirect"]),
+        reply_markup=ikb.platega_kb(order["id"], platega.payment_link(result)),
     )
 
 

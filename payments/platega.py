@@ -81,6 +81,14 @@ async def build_body(
     return body
 
 
+def payment_link(data: dict) -> str:
+    for key in ("redirect", "url", "paymentUrl", "link"):
+        value = data.get(key)
+        if isinstance(value, str) and value.startswith("http"):
+            return value
+    return ""
+
+
 def endpoint_for(body: dict) -> str:
     return "/transaction/process" if "paymentMethod" in body else "/v2/transaction/process"
 
@@ -119,8 +127,8 @@ async def create_transaction(
     except ValueError:
         raise PlategaError(f"HTTP {status}, но ответ не JSON: {text[:300]}")
 
-    if not data.get("redirect"):
-        raise PlategaError(f"HTTP {status}, но в ответе нет redirect: {text[:300]}")
+    if not payment_link(data):
+        raise PlategaError(f"HTTP {status}, но в ответе нет ссылки на оплату: {text[:300]}")
     return data
 
 
