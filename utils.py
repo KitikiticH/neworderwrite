@@ -13,6 +13,18 @@ def esc(text) -> str:
     return escape(str(text if text is not None else ""), quote=False)
 
 
+ITEM_SEPARATOR = "\\n"
+
+
+def split_items(text: str) -> list[str]:
+    return [part.strip() for part in text.split(ITEM_SEPARATOR) if part.strip()]
+
+
+def preview(text: str, limit: int = 110) -> str:
+    flat = " ⏎ ".join(line.strip() for line in text.splitlines() if line.strip())
+    return flat if len(flat) <= limit else flat[:limit].rstrip() + "…"
+
+
 def money(value) -> str:
     value = float(value)
     if value.is_integer():

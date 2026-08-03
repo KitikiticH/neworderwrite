@@ -1,8 +1,10 @@
+import json
 import uuid
 
 import aiohttp
 
 from database import db
+from logger import log
 
 BASE_URL = "https://app.platega.io"
 TIMEOUT = aiohttp.ClientTimeout(total=30)
@@ -47,38 +49,77 @@ async def _headers() -> dict:
     }
 
 
-async def create_transaction(
-    amount: float, description: str, payload: str,
-    return_url: str, failed_url: str,
-) -> dict:
-    method = (await db.get_setting("platega_method")).strip() or "0"
+def amount_value(amount: float) -> float | int:
+    value = round(float(amount), 2)
+    return int(value) if float(value).is_integer() else value
 
-    body = {
-        "paymentDetails": {"amount": round(float(amount), 2), "currency": "RUB"},
+
+async def build_body(
+    amount: float, description: str, payload: str,
+    return_url: str, failed_url: str, method: str = "",
+    user_id: str = "", username: str = "",
+) -> dict:
+    if not method:
+        method = (await db.platega_methods())[0]
+
+    body = {}
+    if method != "0":
+        body["paymentMethod"] = int(method)
+
+    body.update({
+        "paymentDetails": {"amount": amount_value(amount), "currency": "RUB"},
         "description": description[:200] or "Оплата заказа",
         "return": return_url,
         "failedUrl": failed_url,
         "payload": payload,
-    }
-    if method != "0":
-        body["paymentMethod"] = int(method)
+        "metadata": {
+            "userId": str(user_id or ""),
+            "userName": f"@{username}" if username else "",
+        },
+    })
+    return body
 
+
+def endpoint_for(body: dict) -> str:
+    return "/transaction/process" if "paymentMethod" in body else "/v2/transaction/process"
+
+
+async def send_transaction(body: dict) -> tuple[int, str]:
+    path = endpoint_for(body)
     async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
         async with session.post(
-            f"{BASE_URL}/transaction/process", json=body, headers=await _headers()
+            f"{BASE_URL}{path}", json=body, headers=await _headers()
         ) as resp:
-            text = await resp.text()
-            if resp.status == 401:
-                raise PlategaError("Platega отклонила ключи: 401 Unauthorized")
-            if resp.status >= 400:
-                raise PlategaError(f"Platega вернула {resp.status}: {text[:300]}")
-            try:
-                data = await resp.json(content_type=None)
-            except Exception:
-                raise PlategaError(f"Platega вернула не JSON: {text[:300]}")
+            status, text = resp.status, await resp.text()
+
+    sent = body.get("paymentMethod", "не передан")
+    log.info(f"Platega POST {path} paymentMethod={sent} → HTTP {status}")
+    log.info(f"Platega ответ: {text[:1000]}")
+    return status, text
+
+
+async def create_transaction(
+    amount: float, description: str, payload: str,
+    return_url: str, failed_url: str, method: str = "",
+    user_id: str = "", username: str = "",
+) -> dict:
+    body = await build_body(
+        amount, description, payload, return_url, failed_url, method, user_id, username
+    )
+    status, text = await send_transaction(body)
+
+    if status == 401:
+        raise PlategaError(f"401 Unauthorized — ключи отклонены. Ответ: {text[:300]}")
+    if status >= 400:
+        raise PlategaError(f"HTTP {status}. Ответ: {text[:300]}")
+
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise PlategaError(f"HTTP {status}, но ответ не JSON: {text[:300]}")
 
     if not data.get("redirect"):
-        raise PlategaError(f"В ответе Platega нет ссылки на оплату: {str(data)[:300]}")
+        raise PlategaError(f"HTTP {status}, но в ответе нет redirect: {text[:300]}")
     return data
 
 

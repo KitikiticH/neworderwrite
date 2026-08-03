@@ -2,7 +2,7 @@ from datetime import datetime
 
 import aiosqlite
 
-from config import DB_PATH, DEFAULT_SETTINGS
+from config import ADMINS, DB_PATH, DEFAULT_SETTINGS
 
 _conn: aiosqlite.Connection | None = None
 
@@ -88,10 +88,20 @@ TYPE_NAMES = {
 }
 
 METHOD_NAMES = {
-    "card": "Карта",
-    "sbp": "СБП",
-    "api": "Онлайн-оплата (Platega)",
+    "card": "💳 Карта (p2p)",
+    "sbp": "⚡️ СБП (p2p)",
+    "crypto": "🪙 Криптовалюта (p2p)",
+    "api": "💳 Онлайн-оплата",
+    "api0": "💳 Онлайн-оплата",
+    "api2": "⚡️ СБП (онлайн)",
+    "api11": "💳 Банковская карта (онлайн)",
+    "api12": "🌍 Зарубежная карта (онлайн)",
+    "api13": "🪙 Криптовалюта (онлайн)",
 }
+
+
+def method_name(code: str) -> str:
+    return METHOD_NAMES.get(code or "", code or "—")
 
 
 def now() -> str:
@@ -188,6 +198,10 @@ async def set_admin(tg_id: int, value: bool = True) -> None:
 async def is_admin(tg_id: int) -> bool:
     row = await _fetchone("SELECT is_admin FROM users WHERE tg_id = ?", (tg_id,))
     return bool(row and row["is_admin"])
+
+
+async def has_admin_rights(tg_id: int) -> bool:
+    return tg_id in ADMINS or await is_admin(tg_id)
 
 
 async def admin_ids() -> list[int]:
@@ -356,23 +370,33 @@ async def update_product(product_id: int, field: str, value) -> None:
 
 
 async def set_stock(product_id: int, value: int) -> None:
+    product = await get_product(product_id)
+    if product is None:
+        return
+
     if value == -1:
         ptype = "infinite"
     elif value == 1:
         ptype = "single"
     else:
         ptype = "multi"
+
     await _execute(
         "UPDATE products SET stock = ?, ptype = ?, is_active = ? WHERE id = ?",
         (value, ptype, int(value != 0), product_id),
     )
-    if ptype == "multi":
-        product = await get_product(product_id)
+
+    if ptype != "multi":
+        return
+
+    if product["content"]:
         await _execute(
             "DELETE FROM product_items WHERE product_id = ? AND order_id IS NULL",
             (product_id,),
         )
         await add_items(product_id, [product["content"]] * value)
+    else:
+        await _sync_stock(product_id)
 
 
 async def toggle_product(product_id: int) -> None:
@@ -561,13 +585,22 @@ async def append_setting(key: str, value: str) -> None:
     await set_setting(key, f"{current}\n{value}".strip() if current else value)
 
 
+async def platega_methods() -> list[str]:
+    raw = (await get_setting("platega_methods")).strip()
+    if not raw:
+        raw = (await get_setting("platega_method")).strip()
+    codes = [c.strip() for c in raw.split(",") if c.strip()]
+    return codes or ["0"]
+
+
 async def payment_methods() -> list[str]:
     available = []
-    for method, key in (("card", "pay_card"), ("sbp", "pay_sbp")):
+    for method, key in (("card", "pay_card"), ("sbp", "pay_sbp"),
+                        ("crypto", "pay_crypto")):
         if (await get_setting(key)).strip():
             available.append(method)
     if await platega_ready():
-        available.append("api")
+        available += [f"api{code}" for code in await platega_methods()]
     return available
 
 
@@ -579,10 +612,10 @@ async def platega_ready() -> bool:
     return bool(merchant and secret)
 
 
-async def set_order_platega(order_id: int, transaction_id: str) -> None:
+async def set_order_platega(order_id: int, transaction_id: str, method: str = "api") -> None:
     await _execute(
-        "UPDATE orders SET platega_id = ?, method = 'api', status = 'awaiting' WHERE id = ?",
-        (transaction_id, order_id),
+        "UPDATE orders SET platega_id = ?, method = ?, status = 'awaiting' WHERE id = ?",
+        (transaction_id, method, order_id),
     )
 
 

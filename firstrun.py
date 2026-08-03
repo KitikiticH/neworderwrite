@@ -18,6 +18,22 @@ def interactive() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def read_env_value(key: str) -> str:
+    if not ENV_FILE.exists():
+        return ""
+    for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith(f"{key}="):
+            return line.split("=", 1)[1].strip().strip("'\"")
+    return ""
+
+
+def mask(value: str) -> str:
+    if not value:
+        return "не задан"
+    head, _, tail = value.partition(":")
+    return f"{head}:{tail[:4]}…{tail[-4:]}" if len(tail) > 10 else f"{head}:…"
+
+
 def update_env(values: dict) -> None:
     lines = ENV_FILE.read_text(encoding="utf-8").splitlines() if ENV_FILE.exists() else []
 
@@ -70,21 +86,16 @@ def refuse() -> None:
     )
 
 
-async def run() -> str:
-    if not interactive():
-        refuse()
-        sys.exit(1)
-
-    print(f"\n{F.CYAN}Первоначальная настройка Order Shop{F.RESET}")
+async def ask_token(header: str) -> str:
+    print(f"\n{F.CYAN}{header}{F.RESET}")
     print("─" * 48)
     print("Токен выдаёт @BotFather в Telegram: /newbot или /mybots.\n")
 
-    token = ""
     while True:
         try:
             token = (await ask("Токен бота: ")).strip("'\"")
         except (EOFError, KeyboardInterrupt):
-            print("\nНастройка прервана.")
+            print("\nОтменено.")
             sys.exit(1)
 
         if not token:
@@ -98,8 +109,35 @@ async def run() -> str:
         ok, note = await verify(token)
         if ok:
             print(f"  {F.GREEN}Токен принят, бот @{note}{F.RESET}\n")
-            break
+            return token
         print(f"  {F.RED}{note}{F.RESET}\n")
+
+
+async def change() -> int:
+    if not interactive():
+        refuse()
+        return 1
+
+    current = read_env_value("TOKEN")
+    print(f"\n{F.CYAN}Смена токена бота{F.RESET}")
+    print("─" * 48)
+    print(f"Текущий токен: {mask(current)}")
+
+    token = await ask_token("Введите новый токен")
+    update_env({"TOKEN": token})
+
+    print(f"{F.GREEN}Токен обновлён в {ENV_FILE}{F.RESET}")
+    print("Перезапустите бота, чтобы изменения вступили в силу.")
+    print("─" * 48 + "\n")
+    return 0
+
+
+async def run() -> str:
+    if not interactive():
+        refuse()
+        sys.exit(1)
+
+    token = await ask_token("Первоначальная настройка Order Shop")
 
     print("ID администратора — страховка на случай потери базы.")
     print("Узнать свой ID: @userinfobot. Можно пропустить, нажав Enter.\n")
@@ -121,3 +159,7 @@ async def run() -> str:
     print("Повторно мастер не запустится — токен уже сохранён.")
     print("─" * 48 + "\n")
     return token
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(change()))

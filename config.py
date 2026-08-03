@@ -15,7 +15,7 @@ ADMINS = {
 
 DB_PATH = BASE_DIR / "database" / "shop.db"
 ADM_KEY_FILE = BASE_DIR / "adm-key.txt"
-LOG_FILE = BASE_DIR / "logger" / "log.txt"
+LOG_FILE = Path(os.getenv("LOG_FILE") or BASE_DIR / "logger" / "log.txt")
 
 CURRENCY = "₽"
 
@@ -31,9 +31,11 @@ DEFAULT_SETTINGS = {
     "rules": "Правила пользования ботом пока не заполнены администратором.",
     "pay_card": "",
     "pay_sbp": "",
+    "pay_crypto": "",
     "platega_merchant": "",
     "platega_secret": "",
     "platega_method": "0",
+    "platega_methods": "",
     "platega_enabled": "0",
     "platega_callback": "",
 }

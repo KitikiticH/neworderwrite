@@ -92,6 +92,11 @@ class AdmPlategaCB(CallbackData, prefix="aplat"):
     value: str = ""
 
 
+class AdmLogCB(CallbackData, prefix="alog"):
+    action: str
+    lines: int = 30
+
+
 class AdmTextCB(CallbackData, prefix="atext"):
     key: str
     mode: str

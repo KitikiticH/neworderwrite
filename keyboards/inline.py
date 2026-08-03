@@ -2,9 +2,9 @@ from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from callbacks import (
-    AdmCB, AdmCatCB, AdmGameCB, AdmPayCB, AdmPlategaCB, AdmProdCB, AdmTextCB,
-    AdmTypeCB, AdmUsersCB, BuyCB, CancelOrderCB, CatCB, CheckPayCB, ConfirmCB,
-    GameCB, MethodCB, ModerCB, NavCB, OrderInfoCB, PaidCB, ProdCB,
+    AdmCB, AdmCatCB, AdmGameCB, AdmLogCB, AdmPayCB, AdmPlategaCB, AdmProdCB,
+    AdmTextCB, AdmTypeCB, AdmUsersCB, BuyCB, CancelOrderCB, CatCB, CheckPayCB,
+    ConfirmCB, GameCB, MethodCB, ModerCB, NavCB, OrderInfoCB, PaidCB, ProdCB,
 )
 from database import db
 from utils import money
@@ -56,7 +56,7 @@ def methods_kb(order_id: int, methods: list[str]) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for method in methods:
         kb.button(
-            text=db.METHOD_NAMES[method],
+            text=db.method_name(method),
             callback_data=MethodCB(order_id=order_id, method=method),
         )
     kb.adjust(1)
@@ -115,6 +115,40 @@ def admin_menu_kb() -> InlineKeyboardMarkup:
     kb.button(text="📜 Редактирование правил", callback_data=AdmCB(section="rules"))
     kb.button(text="💳 Реквизиты оплаты", callback_data=AdmCB(section="pay"))
     kb.button(text="📊 Статистика продаж", callback_data=AdmCB(section="stats"))
+    kb.button(text="🩺 Диагностика", callback_data=AdmCB(section="diag"))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def adm_diag_kb() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="📋 Последние записи", callback_data=AdmLogCB(action="tail"))
+    kb.button(text="⚠️ Только ошибки", callback_data=AdmLogCB(action="errors"))
+    kb.button(text="🔌 Только Platega", callback_data=AdmLogCB(action="platega"))
+    kb.adjust(1)
+    kb.row()
+    kb.button(text="📎 Скачать весь лог", callback_data=AdmLogCB(action="file"))
+    kb.button(text="🧹 Очистить лог", callback_data=AdmLogCB(action="ask_clear"))
+    kb.adjust(1)
+    kb.row()
+    kb.button(text="⬅️ В меню", callback_data=AdmCB(section="root"))
+    return kb.as_markup()
+
+
+def adm_log_kb(action: str, lines: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    if lines < 200:
+        kb.button(text="📜 Показать больше", callback_data=AdmLogCB(action=action, lines=lines * 3))
+    kb.button(text="🔄 Обновить", callback_data=AdmLogCB(action=action, lines=lines))
+    kb.button(text="⬅️ К диагностике", callback_data=AdmCB(section="diag"))
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def adm_clear_log_kb() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🧹 Да, очистить", callback_data=AdmLogCB(action="clear"))
+    kb.button(text="⬅️ Отмена", callback_data=AdmCB(section="diag"))
     kb.adjust(1)
     return kb.as_markup()
 
@@ -255,6 +289,7 @@ def adm_pay_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="💳 Карта", callback_data=AdmPayCB(method="card"))
     kb.button(text="⚡️ СБП", callback_data=AdmPayCB(method="sbp"))
+    kb.button(text="🪙 Криптовалюта (p2p)", callback_data=AdmPayCB(method="crypto"))
     kb.button(text="🔌 Платёжный агрегатор (Platega)", callback_data=AdmPlategaCB(action="open"))
     kb.adjust(1)
     kb.row()
@@ -273,6 +308,8 @@ def adm_platega_kb(enabled: bool) -> InlineKeyboardMarkup:
     kb.button(text="📮 Callback URL", callback_data=AdmPlategaCB(action="url"))
     kb.row()
     kb.button(text="🔍 Проверить связь", callback_data=AdmPlategaCB(action="check"))
+    kb.row()
+    kb.button(text="🧪 Тестовый счёт (диагностика)", callback_data=AdmPlategaCB(action="probe_menu"))
     kb.row()
     kb.button(
         text="🔴 Выключить приём" if enabled else "🟢 Включить приём",
@@ -296,13 +333,26 @@ def adm_callback_kb(has_override: bool) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def adm_platega_methods_kb(methods: dict, current: str) -> InlineKeyboardMarkup:
+def adm_platega_methods_kb(methods: dict, enabled: list[str]) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for code, title in methods.items():
-        mark = "✅ " if code == current else ""
+        mark = "✅" if code in enabled else "⚪️"
         kb.button(
-            text=f"{mark}{title}",
+            text=f"{mark} {title}",
             callback_data=AdmPlategaCB(action="method", value=code),
+        )
+    kb.adjust(1)
+    kb.row()
+    kb.button(text="⬅️ Назад", callback_data=AdmPlategaCB(action="open"))
+    return kb.as_markup()
+
+
+def adm_probe_kb(methods: dict, enabled: list[str]) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for code in enabled:
+        kb.button(
+            text=f"🧪 {methods.get(code, code)}",
+            callback_data=AdmPlategaCB(action="probe", value=code),
         )
     kb.adjust(1)
     kb.row()

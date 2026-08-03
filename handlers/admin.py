@@ -1,24 +1,29 @@
-from aiogram import F, Router
+import json
+
+from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import BaseFilter, Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, FSInputFile, Message
 
 from callbacks import (
-    AdmCB, AdmCatCB, AdmGameCB, AdmPayCB, AdmPlategaCB, AdmProdCB, AdmTextCB,
-    AdmTypeCB, AdmUsersCB, ConfirmCB,
+    AdmCB, AdmCatCB, AdmGameCB, AdmLogCB, AdmPayCB, AdmPlategaCB, AdmProdCB,
+    AdmTextCB, AdmTypeCB, AdmUsersCB, ConfirmCB,
 )
 import netinfo
-from config import ADMINS
+from config import DB_PATH, LOG_FILE
 from database import db
 from keyboards import inline as ikb
+from keyboards.reply import BTN_ADMIN, main_menu
 from logger import log
 from payments import platega
 from states import (
     AdminAuth, EditPay, EditPlatega, EditProduct, EditText, NewCategory,
     NewGame, NewProduct, SearchUser,
 )
-from utils import check_key, esc, money, rotate_key
+from utils import (
+    ITEM_SEPARATOR, check_key, esc, money, preview, read_key, rotate_key, split_items,
+)
 
 auth_router = Router()
 router = Router()
@@ -26,17 +31,19 @@ router = Router()
 
 class IsAdmin(BaseFilter):
     async def __call__(self, event: Message | CallbackQuery) -> bool:
-        uid = event.from_user.id
-        return uid in ADMINS or await db.is_admin(uid)
+        return await db.has_admin_rights(event.from_user.id)
 
 
 router.message.filter(IsAdmin())
 router.callback_query.filter(IsAdmin())
 
-PAY_KEYS = {"card": "pay_card", "sbp": "pay_sbp"}
+PAY_KEYS = {"card": "pay_card", "sbp": "pay_sbp", "crypto": "pay_crypto"}
 PAY_PROMPTS = {
     "card": "Отправьте реквизиты карты (номер, банк, получатель).",
     "sbp": "Отправьте реквизиты СБП (номер телефона, банк, получатель).",
+    "crypto": "Отправьте реквизиты для перевода криптовалюты: сеть, монету "
+              "и адрес кошелька.\n\nНапример:\n<code>USDT TRC-20\n"
+              "TXYZabc...123</code>\n\nМожно указать несколько сетей — покупатель увидит текст целиком.",
 }
 PLATEGA_PROMPTS = {
     "merchant": "Отправьте Merchant ID из личного кабинета Platega "
@@ -46,6 +53,31 @@ PLATEGA_PROMPTS = {
 TEXT_TITLES = {"support": "Контакты тех. поддержки", "rules": "Правила"}
 
 MENU_TITLE = "⚙️ <b>Админ-панель</b>\n\nВыберите раздел:"
+
+ITEMS_PROMPT = (
+    "Отправьте <b>единицы товара</b>. Разделяйте их сочетанием "
+    f"<code>{ITEM_SEPARATOR}</code> — обратный слеш и буква n.\n\n"
+    "Внутри одной единицы можно писать сколько угодно строк и символов: "
+    "переносы строк сохранятся как есть.\n\n"
+    "Пример — два аккаунта по две строки каждый:\n"
+    "<code>login: ivan\npass: 12345\\nlogin: petr\npass: 67890</code>"
+)
+
+
+def items_note(text: str, count: int) -> str:
+    if count > 1 or ITEM_SEPARATOR in text or "\n" not in text.strip():
+        return ""
+    return (
+        f"\n\n⚠️ Разделитель <code>{ITEM_SEPARATOR}</code> не найден, поэтому "
+        "весь текст сохранён как <b>одна</b> единица. Если нужно разделить — "
+        "пополните остаток заново, расставив разделители."
+    )
+
+
+@router.message(F.text == BTN_ADMIN)
+async def adm_button(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(MENU_TITLE, reply_markup=ikb.admin_menu_kb())
 
 
 async def safe_edit(message: Message, text: str, markup=None) -> None:
@@ -77,7 +109,7 @@ async def apanel(message: Message, state: FSMContext) -> None:
         message.from_user.id, message.from_user.username, message.from_user.full_name
     )
 
-    if message.from_user.id in ADMINS or await db.is_admin(message.from_user.id):
+    if await db.has_admin_rights(message.from_user.id):
         await message.answer(MENU_TITLE, reply_markup=ikb.admin_menu_kb())
         return
 
@@ -103,7 +135,9 @@ async def check_admin_key(message: Message, state: FSMContext) -> None:
 
     await message.answer(
         "✅ Доступ открыт. Ключ был одноразовым и уже недействителен.\n\n"
-        f"🔑 Новый ключ записан в <code>adm-key.txt</code>:\n<code>{new_key}</code>"
+        f"🔑 Новый ключ записан в <code>adm-key.txt</code>:\n<code>{new_key}</code>\n\n"
+        "В главном меню появилась кнопка «⚙️ Админ-панель» — она видна только вам.",
+        reply_markup=main_menu(is_admin=True),
     )
     await message.answer(MENU_TITLE, reply_markup=ikb.admin_menu_kb())
 
@@ -262,13 +296,15 @@ async def product_card(product) -> str:
     items = await db.get_items(product["id"])
     sold = await db.sold_count(product["id"])
     shown = "\n".join(
-        f"{i}. <code>{esc(item['content'])}</code>" for i, item in enumerate(items[:10], 1)
+        f"{i}. <code>{esc(preview(item['content']))}</code>"
+        for i, item in enumerate(items[:5], 1)
     )
-    if len(items) > 10:
-        shown += f"\n…и ещё {len(items) - 10} шт."
+    if len(items) > 5:
+        shown += f"\n…и ещё {len(items) - 5} шт."
     return head + (
         f"📤 <b>Единицы товара</b> (продано: {sold}, выдаются по одной "
-        f"в порядке загрузки):\n{shown or '<i>остаток пуст</i>'}"
+        f"в порядке загрузки):\n{shown or '<i>остаток пуст</i>'}\n\n"
+        f"<i>Многострочные единицы показаны свёрнутыми, ⏎ — перенос строки.</i>"
     )
 
 
@@ -355,11 +391,9 @@ async def new_prod_type(call: CallbackQuery, callback_data: AdmTypeCB, state: FS
     if callback_data.ptype == "multi":
         await state.update_data(stock=0)
         await call.message.answer(
-            "Шаг 5 — отправьте <b>единицы товара, каждая строка — отдельная "
-            "единица</b> (ключ, аккаунт, код).\n\n"
-            "Количество в наличии станет равно числу строк. Каждый покупатель "
-            "получит свою строку — первая продажа заберёт первую, вторая "
-            "вторую, и так далее."
+            f"Шаг 5 — {ITEMS_PROMPT}\n\n"
+            "Количество в наличии станет равно числу единиц. Каждый покупатель "
+            "получит свою — первая продажа заберёт первую, вторая вторую."
         )
     else:
         await state.update_data(stock=1 if callback_data.ptype == "single" else -1)
@@ -376,9 +410,9 @@ async def new_prod_save(message: Message, state: FSMContext) -> None:
 
     items = None
     if data["ptype"] == "multi":
-        items = [line.strip() for line in message.text.splitlines() if line.strip()]
+        items = split_items(message.text)
         if not items:
-            await message.answer("❌ Не нашёл ни одной строки с товаром. Попробуйте ещё раз:")
+            await message.answer("❌ Не нашёл ни одной единицы товара. Попробуйте ещё раз:")
             return
 
     await state.clear()
@@ -394,17 +428,20 @@ async def new_prod_save(message: Message, state: FSMContext) -> None:
     )
     log.success(f"Добавлен товар «{data['title']}» за {data['price']}")
 
+    note = ""
     if data["ptype"] == "infinite":
         stock = "♾ бесконечно"
     elif items is not None:
-        stock = f"{len(items)} шт. (по числу строк)"
+        stock = f"{len(items)} шт."
+        note = items_note(message.text, len(items))
     else:
         stock = "1 шт."
+
     await message.answer(
         f"✅ Товар внесён в базу и готов к автовыдаче.\n\n"
         f"🛍 {esc(data['title'])}\n"
         f"💰 {money(data['price'])}\n"
-        f"🏷 {db.TYPE_NAMES[data['ptype']]} · {stock}"
+        f"🏷 {db.TYPE_NAMES[data['ptype']]} · {stock}{note}"
     )
 
     category = await db.get_category(data["cat_id"])
@@ -423,8 +460,7 @@ FIELD_PROMPTS = {
     "content": "Отправьте новые <b>данные для выдачи покупателю</b>:",
     "stock": "Отправьте новый <b>остаток</b> (целое число, "
              "<code>-1</code> = бесконечный товар):",
-    "refill": "Отправьте <b>новые единицы товара, каждая строка — отдельная "
-              "единица</b>. Они добавятся к текущему остатку:",
+    "refill": f"{ITEMS_PROMPT}\n\nОни добавятся к текущему остатку.",
 }
 
 
@@ -442,14 +478,17 @@ async def adm_prod_edit_save(message: Message, state: FSMContext) -> None:
     field, product_id = data["field"], data["product_id"]
 
     if field == "refill":
-        items = [line.strip() for line in message.text.splitlines() if line.strip()]
+        items = split_items(message.text)
         if not items:
-            await message.answer("❌ Не нашёл ни одной строки с товаром. Попробуйте ещё раз:")
+            await message.answer("❌ Не нашёл ни одной единицы товара. Попробуйте ещё раз:")
             return
         await state.clear()
         left = await db.add_items(product_id, items)
         product = await db.get_product(product_id)
-        await message.answer(f"✅ Добавлено единиц: {len(items)}. Теперь в наличии: {left}.")
+        await message.answer(
+            f"✅ Добавлено единиц: {len(items)}. Теперь в наличии: {left}."
+            f"{items_note(message.text, len(items))}"
+        )
         await message.answer(await product_card(product), reply_markup=ikb.adm_product_kb(product))
         return
 
@@ -609,10 +648,14 @@ async def adm_users_search_do(message: Message, state: FSMContext) -> None:
 async def adm_pay(call: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     active = await db.payment_methods()
-    status = "\n".join(
-        f"{'✅' if m in active else '⚪️'} {db.METHOD_NAMES[m]}"
-        for m in ("card", "sbp", "api")
-    )
+    rows = [f"{'✅' if m in active else '⚪️'} {db.method_name(m)}"
+            for m in ("card", "sbp", "crypto")]
+    online = [m for m in active if m.startswith("api")]
+    if online:
+        rows += [f"✅ {db.method_name(m)}" for m in online]
+    else:
+        rows.append("⚪️ Онлайн-оплата (Platega)")
+    status = "\n".join(rows)
     await safe_edit(
         call.message,
         "💳 <b>Реквизиты оплаты</b>\n\n"
@@ -629,7 +672,7 @@ async def adm_pay_show(call: CallbackQuery, callback_data: AdmPayCB, state: FSMC
     current = await db.get_setting(PAY_KEYS[method])
     await safe_edit(
         call.message,
-        f"💳 <b>{db.METHOD_NAMES[method]}</b>\n\n"
+        f"💳 <b>{db.method_name(method)}</b>\n\n"
         f"Текущие реквизиты:\n<code>{esc(current) or '—'}</code>",
         ikb.adm_pay_edit_kb(method),
     )
@@ -651,7 +694,7 @@ async def adm_pay_clear(call: CallbackQuery, callback_data: AdmPayCB) -> None:
     await db.set_setting(PAY_KEYS[method], "")
     await safe_edit(
         call.message,
-        f"💳 <b>{db.METHOD_NAMES[method]}</b>\n\nТекущие реквизиты:\n<code>—</code>",
+        f"💳 <b>{db.method_name(method)}</b>\n\nТекущие реквизиты:\n<code>—</code>",
         ikb.adm_pay_edit_kb(method),
     )
     await call.answer("Очищено")
@@ -663,7 +706,7 @@ async def adm_pay_save(message: Message, state: FSMContext) -> None:
     await state.clear()
     await db.set_setting(PAY_KEYS[data["method"]], message.text)
     await message.answer(
-        f"✅ Реквизиты «{db.METHOD_NAMES[data['method']]}» сохранены:\n"
+        f"✅ Реквизиты «{db.method_name(data['method'])}» сохранены:\n"
         f"<code>{esc(message.text)}</code>",
         reply_markup=ikb.adm_pay_edit_kb(data["method"]),
     )
@@ -681,9 +724,10 @@ def mask(value: str) -> str:
 async def platega_screen(message: Message) -> None:
     merchant, secret = await platega.credentials()
     enabled = await db.get_setting("platega_enabled") == "1"
-    method = (await db.get_setting("platega_method")).strip() or "0"
+    codes = await db.platega_methods()
     ready = await db.platega_ready()
 
+    methods = "\n".join(f"   • {esc(platega.METHODS.get(c, c))}" for c in codes)
     url = await netinfo.callback_url()
     callback = f"<code>{esc(url)}</code>" if url else "<i>не задан</i>"
 
@@ -694,7 +738,7 @@ async def platega_screen(message: Message) -> None:
         f"Готовность: {'✅ настроен' if ready else '⚠️ не хватает данных'}\n\n"
         f"🆔 Merchant ID: <code>{esc(mask(merchant))}</code>\n"
         f"🔑 Секретный ключ: <code>{esc(mask(secret))}</code>\n"
-        f"🧾 Метод оплаты: {esc(platega.METHODS.get(method, method))}\n\n"
+        f"🧾 Способы оплаты:\n{methods}\n\n"
         f"📮 Callback URL для личного кабинета Platega:\n{callback}\n\n"
         "Этот адрес нужно вписать в ЛК Platega, иначе оплата не будет "
         "подтверждаться автоматически.",
@@ -833,25 +877,48 @@ async def adm_platega_save(message: Message, state: FSMContext) -> None:
     await platega_screen(sent)
 
 
+async def methods_screen(message: Message) -> None:
+    enabled = await db.platega_methods()
+    await safe_edit(
+        message,
+        "🧾 <b>Способы оплаты через Platega</b>\n\n"
+        f"Сейчас включено: <b>{len(enabled)}</b>\n\n"
+        "Отмечайте нужные — покупатель увидит по кнопке на каждый и выберет сам. "
+        "Можно включить и карты, и СБП одновременно.\n\n"
+        "«Универсальная форма» несовместима с остальными: при ней выбор "
+        "происходит уже на странице Platega, а <code>paymentMethod</code> "
+        "не передаётся.\n\n"
+        "Метод должен быть подключён вашим менеджером в Platega, иначе счёт "
+        "по нему не создастся.",
+        ikb.adm_platega_methods_kb(platega.METHODS, enabled),
+    )
+
+
 @router.callback_query(AdmPlategaCB.filter(F.action == "methods"))
 async def adm_platega_methods(call: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
-    current = (await db.get_setting("platega_method")).strip() or "0"
-    await safe_edit(
-        call.message,
-        "🧾 <b>Метод оплаты Platega</b>\n\n"
-        "Универсальная форма позволяет покупателю выбрать способ самому. "
-        "Остальные методы должны быть подключены вашим менеджером в Platega.",
-        ikb.adm_platega_methods_kb(platega.METHODS, current),
-    )
+    await methods_screen(call.message)
     await call.answer()
 
 
 @router.callback_query(AdmPlategaCB.filter(F.action == "method"))
 async def adm_platega_method_set(call: CallbackQuery, callback_data: AdmPlategaCB) -> None:
-    await db.set_setting("platega_method", callback_data.value)
-    await platega_screen(call.message)
-    await call.answer("Метод сохранён")
+    code = callback_data.value
+    enabled = await db.platega_methods()
+
+    if code == "0":
+        enabled = [] if enabled == ["0"] else ["0"]
+    else:
+        enabled = [c for c in enabled if c != "0"]
+        enabled = [c for c in enabled if c != code] if code in enabled else enabled + [code]
+
+    if not enabled:
+        await call.answer("Хотя бы один способ должен остаться включённым.", show_alert=True)
+        return
+
+    await db.set_setting("platega_methods", ",".join(enabled))
+    await methods_screen(call.message)
+    await call.answer("Сохранено")
 
 
 @router.callback_query(AdmPlategaCB.filter(F.action == "toggle"))
@@ -881,6 +948,181 @@ async def adm_platega_check(call: CallbackQuery) -> None:
     await call.message.answer(f"{'✅' if ok else '❌'} {esc(note)}")
 
 
+@router.callback_query(AdmPlategaCB.filter(F.action == "probe_menu"))
+async def adm_platega_probe_menu(call: CallbackQuery) -> None:
+    merchant, secret = await platega.credentials()
+    if not merchant or not secret:
+        await call.answer("Сначала укажите Merchant ID и секретный ключ.", show_alert=True)
+        return
+
+    enabled = await db.platega_methods()
+    await safe_edit(
+        call.message,
+        "🧪 <b>Тестовый счёт</b>\n\n"
+        "Выберите способ — бот отправит настоящий запрос на 10 ₽ и покажет "
+        "тело запроса и сырой ответ Platega.\n\n"
+        "Счёт никто не оплатит, он просто истечёт.",
+        ikb.adm_probe_kb(platega.METHODS, enabled),
+    )
+    await call.answer()
+
+
+@router.callback_query(AdmPlategaCB.filter(F.action == "probe"))
+async def adm_platega_probe(call: CallbackQuery, callback_data: AdmPlategaCB, bot: Bot) -> None:
+    merchant, secret = await platega.credentials()
+    if not merchant or not secret:
+        await call.answer("Сначала укажите Merchant ID и секретный ключ.", show_alert=True)
+        return
+
+    method = callback_data.value or (await db.platega_methods())[0]
+    await call.answer("Отправляем тестовый счёт…")
+    me = await bot.me()
+    back = f"https://t.me/{me.username}"
+
+    body = await platega.build_body(
+        amount=10, description="Тестовый счёт для диагностики",
+        payload="0", return_url=back, failed_url=back, method=method,
+        user_id=call.from_user.id, username=call.from_user.username or "",
+    )
+
+    try:
+        status, text = await platega.send_transaction(body)
+    except Exception as exc:
+        await call.message.answer(
+            f"❌ <b>Запрос не ушёл</b>\n\n<code>{esc(exc)}</code>\n\n"
+            "Сеть недоступна или адрес Platega не отвечает."
+        )
+        return
+
+    report = (
+        f"🧪 <b>Тестовый счёт Platega</b>\n\n"
+        f"<b>Запрос</b>\n"
+        f"<code>POST {esc(platega.BASE_URL)}{esc(platega.endpoint_for(body))}</code>\n"
+        f"X-MerchantId: <code>{esc(merchant)}</code>\n"
+        f"X-Secret: <code>{esc(mask(secret))}</code>\n"
+        f"Метод: {esc(platega.METHODS.get(method, method))}\n\n"
+        f"<b>Тело</b>\n<code>{esc(json.dumps(body, ensure_ascii=False, indent=2))}</code>\n\n"
+        f"<b>Ответ: HTTP {status}</b>\n<code>{esc(text[:2500]) or '(пусто)'}</code>"
+    )
+    await send_long(call.message, report)
+
+    if status < 400:
+        await call.message.answer(
+            "✅ Запрос принят. Если в ответе есть <code>redirect</code> — "
+            "этот способ оплаты работает, тестовый счёт просто истечёт неоплаченным."
+        )
+    elif status == 401:
+        await call.message.answer(
+            "🔑 <b>401 — Platega не приняла ключи.</b>\n\n"
+            "Дело не в способе оплаты: Merchant ID или секретный ключ в боте "
+            "не совпадают с личным кабинетом. Откройте ЛК Platega → «Настройки "
+            "проекта», скопируйте оба значения заново и вставьте их в разделе "
+            "выше.\n\n"
+            "Секретный ключ показывается в ЛК один раз при создании — если он "
+            "утерян, выпустите новый и обновите его здесь."
+        )
+    else:
+        await call.message.answer(
+            "Этот ответ и есть то, что просит поддержка Platega — "
+            "перешлите им сообщение выше целиком."
+        )
+
+
+LOG_VIEWS = {
+    "tail": ("📋 Последние записи", ""),
+    "errors": ("⚠️ Ошибки", "[ERROR]"),
+    "platega": ("🔌 Записи Platega", "platega"),
+}
+
+
+def human_size(value: int) -> str:
+    if value < 1024:
+        return f"{value} Б"
+    if value < 1024 * 1024:
+        return f"{value / 1024:.1f} КБ"
+    return f"{value / 1024 / 1024:.1f} МБ"
+
+
+async def diag_screen(message: Message) -> None:
+    stats = await db.sales_stats()
+    ready = await db.platega_ready()
+    codes = await db.platega_methods()
+    url = await netinfo.callback_url()
+    db_size = DB_PATH.stat().st_size if DB_PATH.exists() else 0
+    errors = len(log.tail(500, "[ERROR]"))
+
+    await safe_edit(
+        message,
+        "🩺 <b>Диагностика</b>\n\n"
+        f"⏱ Бот работает: {log.uptime()}\n"
+        f"🗄 База: {human_size(db_size)}\n"
+        f"📄 Лог: {human_size(log.file_size())}\n"
+        f"⚠️ Ошибок в последних записях: <b>{errors}</b>\n\n"
+        f"🔌 Platega: {'✅ включена' if ready else '⚪️ выключена'}\n"
+        f"🧾 Способы: {esc(', '.join(platega.METHODS.get(c, c) for c in codes))}\n"
+        f"📮 Callback: <code>{esc(url) or 'не задан'}</code>\n\n"
+        f"⏳ Ждут подтверждения: <b>{stats['pending']}</b>\n"
+        f"🔑 Ключ админки: <code>{esc(read_key())}</code>",
+        ikb.adm_diag_kb(),
+    )
+
+
+@router.callback_query(AdmCB.filter(F.section == "diag"))
+async def adm_diag(call: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await diag_screen(call.message)
+    await call.answer()
+
+
+@router.callback_query(AdmLogCB.filter(F.action.in_(set(LOG_VIEWS))))
+async def adm_log_view(call: CallbackQuery, callback_data: AdmLogCB) -> None:
+    title, needle = LOG_VIEWS[callback_data.action]
+    rows = log.tail(callback_data.lines, needle)
+
+    if not rows:
+        body = "<i>записей нет</i>"
+    else:
+        body = "<code>" + esc("\n".join(rows)) + "</code>"
+
+    await send_long(
+        call.message,
+        f"{title} (показано: {len(rows)})\n\n{body}",
+        ikb.adm_log_kb(callback_data.action, callback_data.lines),
+    )
+    await call.answer()
+
+
+@router.callback_query(AdmLogCB.filter(F.action == "file"))
+async def adm_log_file(call: CallbackQuery) -> None:
+    if not LOG_FILE.exists() or log.file_size() == 0:
+        await call.answer("Лог пуст.", show_alert=True)
+        return
+    await call.answer("Отправляем файл…")
+    await call.message.answer_document(
+        FSInputFile(LOG_FILE, filename="ordershop-log.txt"),
+        caption=f"Полный лог бота, {human_size(log.file_size())}",
+    )
+
+
+@router.callback_query(AdmLogCB.filter(F.action == "ask_clear"))
+async def adm_log_ask_clear(call: CallbackQuery) -> None:
+    await safe_edit(
+        call.message,
+        f"🧹 Очистить лог целиком?\n\nСейчас в нём {human_size(log.file_size())}. "
+        "История записей будет удалена без возможности восстановления.",
+        ikb.adm_clear_log_kb(),
+    )
+    await call.answer()
+
+
+@router.callback_query(AdmLogCB.filter(F.action == "clear"))
+async def adm_log_clear(call: CallbackQuery) -> None:
+    log.clear()
+    log.info(f"Лог очищен администратором {call.from_user.id}")
+    await diag_screen(call.message)
+    await call.answer("Лог очищен")
+
+
 @router.callback_query(AdmCB.filter(F.section == "stats"))
 async def adm_stats(call: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
@@ -897,7 +1139,7 @@ async def adm_stats(call: CallbackQuery, state: FSMContext) -> None:
     text += "\n<b>По способам оплаты:</b>\n"
     if stats["by_method"]:
         for row in stats["by_method"]:
-            name = db.METHOD_NAMES.get(row["method"], row["method"] or "—")
+            name = db.method_name(row["method"])
             text += f"• {name}: {row['cnt']} шт. на {money(row['sum'])}\n"
     else:
         text += "<i>продаж пока нет</i>\n"
@@ -911,7 +1153,7 @@ async def adm_stats(call: CallbackQuery, state: FSMContext) -> None:
         text += "\n<b>Последние продажи:</b>\n"
         for row in stats["last"]:
             name = f"@{row['username']}" if row["username"] else f"id{row['user_id']}"
-            method = db.METHOD_NAMES.get(row["method"], "—")
+            method = db.method_name(row["method"])
             text += (
                 f"• #{row['id']} {esc(row['product_title'])} — {money(row['price'])} "
                 f"({method}) · {name}\n"

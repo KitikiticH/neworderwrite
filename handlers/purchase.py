@@ -3,7 +3,6 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery
 
 from callbacks import BuyCB, CancelOrderCB, CheckPayCB, MethodCB, ModerCB, PaidCB
-from config import ADMINS
 from database import db
 from delivery import deliver, notify_admins, reject
 from keyboards import inline as ikb
@@ -13,7 +12,7 @@ from utils import esc, money
 
 router = Router()
 
-PAY_KEYS = {"card": "pay_card", "sbp": "pay_sbp"}
+PAY_KEYS = {"card": "pay_card", "sbp": "pay_sbp", "crypto": "pay_crypto"}
 
 
 @router.callback_query(BuyCB.filter())
@@ -57,8 +56,8 @@ async def pick_method(call: CallbackQuery, callback_data: MethodCB, bot: Bot) ->
         await call.answer("По этому заказу уже идёт проверка.", show_alert=True)
         return
 
-    if callback_data.method == "api":
-        await start_platega(call, order, bot)
+    if callback_data.method.startswith("api"):
+        await start_platega(call, order, bot, callback_data.method.removeprefix("api"))
         return
 
     requisites = await db.get_setting(PAY_KEYS[callback_data.method])
@@ -68,7 +67,7 @@ async def pick_method(call: CallbackQuery, callback_data: MethodCB, bot: Bot) ->
         f"🧾 <b>Заказ #{order['id']}</b>\n\n"
         f"🛍 Товар: <b>{esc(order['product_title'])}</b>\n"
         f"💰 Сумма: <b>{money(order['price'])}</b>\n"
-        f"💳 Способ: <b>{db.METHOD_NAMES[callback_data.method]}</b>\n\n"
+        f"💳 Способ: <b>{db.method_name(callback_data.method)}</b>\n\n"
         f"📋 <b>Реквизиты для перевода:</b>\n<code>{esc(requisites)}</code>\n\n"
         "После перевода нажмите «Я оплатил» — администратор проверит платёж "
         "и выдаст товар вручную.",
@@ -77,7 +76,7 @@ async def pick_method(call: CallbackQuery, callback_data: MethodCB, bot: Bot) ->
     await call.answer()
 
 
-async def start_platega(call: CallbackQuery, order, bot: Bot) -> None:
+async def start_platega(call: CallbackQuery, order, bot: Bot, method: str = "") -> None:
     await call.answer("Создаём счёт…")
     me = await bot.me()
     back = f"https://t.me/{me.username}"
@@ -89,6 +88,9 @@ async def start_platega(call: CallbackQuery, order, bot: Bot) -> None:
             payload=str(order["id"]),
             return_url=back,
             failed_url=back,
+            method=method,
+            user_id=order["tg_id"],
+            username=order["username"] or "",
         )
     except platega.PlategaError as exc:
         log.error(f"Platega: не удалось создать счёт по заказу #{order['id']}: {exc}")
@@ -100,7 +102,7 @@ async def start_platega(call: CallbackQuery, order, bot: Bot) -> None:
         return
 
     transaction_id = str(result.get("transactionId") or "")
-    await db.set_order_platega(order["id"], transaction_id)
+    await db.set_order_platega(order["id"], transaction_id, f"api{method}" if method else "api")
     log.info(f"Platega: заказ #{order['id']} → транзакция {transaction_id}")
 
     expires = result.get("expiresIn")
@@ -110,7 +112,7 @@ async def start_platega(call: CallbackQuery, order, bot: Bot) -> None:
         f"🧾 <b>Заказ #{order['id']}</b>\n\n"
         f"🛍 Товар: <b>{esc(order['product_title'])}</b>\n"
         f"💰 Сумма: <b>{money(order['price'])}</b>\n"
-        f"💳 Способ: <b>{db.METHOD_NAMES['api']}</b>{tail}\n\n"
+        f"💳 Способ: <b>{db.method_name(f'api{method}' if method else 'api')}</b>{tail}\n\n"
         "Нажмите «Перейти к оплате», оплатите счёт — товар придёт сюда "
         "автоматически сразу после подтверждения платежа.",
         reply_markup=ikb.platega_kb(order["id"], result["redirect"]),
@@ -178,7 +180,7 @@ async def claim_paid(call: CallbackQuery, callback_data: PaidCB, bot: Bot) -> No
         f"💸 <b>Новая оплата — заказ #{order['id']}</b>\n\n"
         f"Покупатель {username} оплатил <b>{esc(order['product_title'])}</b> "
         f"за <b>{money(order['price'])}</b>. Подтвердите оплату.\n\n"
-        f"💳 Способ: {db.METHOD_NAMES.get(order['method'], '—')}\n"
+        f"💳 Способ: {db.method_name(order['method'])}\n"
         f"🆔 ID покупателя: <code>{order['tg_id']}</code>",
         ikb.moderation_kb(order["id"]),
     )
@@ -210,7 +212,7 @@ async def cancel_order(call: CallbackQuery, callback_data: CancelOrderCB) -> Non
 
 @router.callback_query(ModerCB.filter())
 async def moderate(call: CallbackQuery, callback_data: ModerCB, bot: Bot) -> None:
-    if not (await db.is_admin(call.from_user.id) or call.from_user.id in ADMINS):
+    if not await db.has_admin_rights(call.from_user.id):
         await call.answer("Недостаточно прав.", show_alert=True)
         return
 

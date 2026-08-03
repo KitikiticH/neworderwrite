@@ -31,7 +31,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     await message.answer(
         f"👋 Привет, <b>{esc(message.from_user.first_name)}</b>!\n\n"
         "Это магазин игровых товаров. Выберите раздел в меню ниже.",
-        reply_markup=main_menu,
+        reply_markup=main_menu(await db.has_admin_rights(message.from_user.id)),
     )
 
 
@@ -186,7 +186,7 @@ async def order_info(call: CallbackQuery, callback_data: OrderInfoCB) -> None:
         f"🎮 Игра: {esc(order['game_title'])}\n"
         f"📂 Категория: {esc(order['category_title'])}\n"
         f"💰 Сумма: <b>{money(order['price'])}</b>\n"
-        f"💳 Способ оплаты: {db.METHOD_NAMES.get(order['method'], '—')}\n"
+        f"💳 Способ оплаты: {db.method_name(order['method'])}\n"
         f"📅 Оформлен: {order['created_at']}\n"
         f"✅ Выдан: {order['closed_at'] or '—'}\n\n"
         f"📤 <b>Ваш товар:</b>\n<code>{esc(order['content']) or '—'}</code>",
@@ -218,5 +218,6 @@ fallback_router = Router()
 async def fallback(message: Message) -> None:
     await register(message)
     await message.answer(
-        "Не понимаю эту команду. Воспользуйтесь меню ниже.", reply_markup=main_menu
+        "Не понимаю эту команду. Воспользуйтесь меню ниже.",
+        reply_markup=main_menu(await db.has_admin_rights(message.from_user.id)),
     )
