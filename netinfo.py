@@ -2,7 +2,7 @@ import ipaddress
 
 import aiohttp
 
-from config import CALLBACK_URL, WEBHOOK_PATH
+from config import CALLBACK_URL, TUNNEL_FILE, WEBHOOK_PATH
 from database import db
 from utils import http_session
 
@@ -81,6 +81,13 @@ async def probe(url: str) -> tuple[bool, str]:
         return False, f"Проверка не удалась: {exc}"
 
 
+def read_tunnel_url() -> str:
+    try:
+        return TUNNEL_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 async def callback_url() -> str:
     saved = (await db.get_setting("platega_callback")).strip()
     return saved or CALLBACK_URL
@@ -92,3 +99,27 @@ async def callback_source() -> str:
     if CALLBACK_URL:
         return "взят из WEBHOOK_HOST в .env"
     return "не задан"
+
+
+async def resolve_callback_url() -> tuple[str, str]:
+    tunnel = read_tunnel_url()
+    if tunnel:
+        url = compose(tunnel)
+        if url != (await db.get_setting("platega_callback")).strip():
+            await db.set_setting("platega_callback", url)
+        return url, "туннель Cloudflare"
+
+    saved = (await db.get_setting("platega_callback")).strip()
+    if saved:
+        return saved, "задан в админ-панели"
+
+    if CALLBACK_URL:
+        return CALLBACK_URL, "WEBHOOK_HOST из .env"
+
+    ip = await detect_public_ip()
+    if ip:
+        url = compose(ip)
+        await db.set_setting("platega_callback", url)
+        return url, "определён по внешнему IP"
+
+    return "", "не определён"

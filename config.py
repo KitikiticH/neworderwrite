@@ -25,6 +25,7 @@ WEBHOOK_BIND = os.getenv("WEBHOOK_BIND", "127.0.0.1").strip().strip("'\"")
 WEBHOOK_PORT = int(os.getenv("WEBHOOK_PORT", "8080"))
 
 CALLBACK_URL = f"{WEBHOOK_HOST}{WEBHOOK_PATH}" if WEBHOOK_HOST else ""
+TUNNEL_FILE = BASE_DIR / "tunnel-url.txt"
 
 DEFAULT_SETTINGS = {
     "support": "Контакты тех. поддержки пока не указаны администратором.",

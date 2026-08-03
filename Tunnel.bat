@@ -47,12 +47,12 @@ echo ===========================
 echo   Туннель запускается
 echo ===========================
 echo.
-echo Ниже появится адрес вида:
-echo    https://что-то-случайное.trycloudflare.com
+echo Адрес появится ниже и запишется в tunnel-url.txt —
+echo бот подхватит его сам при следующем запуске и пришлёт
+echo администраторам в Telegram.
 echo.
-echo Этот адрес нужно вписать в ДВУХ местах:
-echo   1. В боте: /apanel - Реквизиты оплаты - Platega - Callback URL
-echo   2. В личном кабинете Platega - Настройки проекта - Callback URL
+echo Вписать вручную нужно только в ЛК Platega:
+echo   Настройки проекта - Callback URL
 echo.
 echo ВАЖНО: окно не закрывать. Закроете - туннель пропадёт,
 echo и при следующем запуске адрес будет другим.
@@ -60,8 +60,13 @@ echo.
 echo ---------------------------------------------------------
 echo.
 
-"%CF%" tunnel --url http://localhost:8080
+if exist tunnel-url.txt del /q tunnel-url.txt
+
+powershell -NoProfile -Command ^
+  "& '.\%CF%' tunnel --url http://localhost:8080 2>&1 | ForEach-Object { $line = $_.ToString(); Write-Host $line; if ($line -match 'https://[a-z0-9-]+\.trycloudflare\.com') { $matches[0] | Out-File -FilePath 'tunnel-url.txt' -Encoding ascii -NoNewline; Write-Host ''; Write-Host '>>> Адрес сохранён в tunnel-url.txt:' -ForegroundColor Green; Write-Host (''+$matches[0]+'/platega/callback') -ForegroundColor Green; Write-Host '' } }"
+
+if exist tunnel-url.txt del /q tunnel-url.txt
 
 echo.
-echo Туннель остановлен.
+echo Туннель остановлен, адрес больше не действителен.
 pause

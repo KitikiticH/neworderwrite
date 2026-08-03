@@ -10,10 +10,11 @@ import firstrun
 import netinfo
 from config import TOKEN
 from database import db
+from delivery import notify_admins
 from handlers.routes import router
 from logger import log
 from payments import webhook
-from utils import read_key
+from utils import esc, read_key
 
 dp = Dispatcher(storage=MemoryStorage())
 dp.include_router(router)
@@ -25,6 +26,39 @@ async def set_commands(bot: Bot) -> None:
     ])
 
 
+async def announce_callback(bot: Bot) -> None:
+    url, source = await netinfo.resolve_callback_url()
+
+    if not url:
+        log.error("Callback URL не определён — Platega не подтвердит оплату сама")
+        await notify_admins(
+            bot,
+            "🚀 <b>Бот запущен</b>\n\n"
+            "📮 Callback URL не определён — автоподтверждение оплаты через "
+            "Platega работать не будет.\n\n"
+            "Запустите <code>Tunnel.bat</code> и перезапустите бота, либо "
+            "укажите адрес вручную: «Реквизиты оплаты» → Platega → Callback URL.",
+        )
+        return
+
+    log.success(f"Callback URL: {url}")
+    log.info(f"Источник адреса: {source}")
+
+    ok, note = await netinfo.probe(url)
+    log.info(f"Доступность снаружи: {note}")
+
+    status = "✅ отвечает снаружи" if ok else f"⚠️ {esc(note)}"
+    await notify_admins(
+        bot,
+        "🚀 <b>Бот запущен</b>\n\n"
+        f"📮 <b>Callback URL:</b>\n<code>{esc(url)}</code>\n\n"
+        f"Источник: {esc(source)}\n"
+        f"Проверка: {status}\n\n"
+        "Этот адрес должен быть вписан в ЛК Platega → «Настройки проекта» → "
+        "Callback URL. Если он изменился с прошлого запуска — обновите его там.",
+    )
+
+
 async def main() -> None:
     token = TOKEN or await firstrun.run()
     bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
@@ -34,11 +68,7 @@ async def main() -> None:
     await set_commands(bot)
 
     runner = await webhook.start(bot)
-    callback = await netinfo.callback_url()
-    if callback:
-        log.info(f"Callback URL для ЛК Platega: {callback}")
-    else:
-        log.error("Callback URL не задан — Platega не сможет подтверждать оплату")
+    await announce_callback(bot)
 
     log.start()
 
