@@ -4,6 +4,7 @@ import aiohttp
 
 from config import CALLBACK_URL, WEBHOOK_PATH
 from database import db
+from utils import http_session
 
 IP_SERVICES = (
     "https://api.ipify.org",
@@ -31,7 +32,7 @@ def looks_like_ip(value: str) -> bool:
 
 
 async def detect_public_ip() -> str:
-    async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+    async with http_session(TIMEOUT) as session:
         for url in IP_SERVICES:
             try:
                 async with session.get(url) as resp:
@@ -67,7 +68,7 @@ def compose(host: str) -> str:
 async def probe(url: str) -> tuple[bool, str]:
     health = url.rsplit(WEBHOOK_PATH, 1)[0] + "/health"
     try:
-        async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+        async with http_session(TIMEOUT) as session:
             async with session.get(health) as resp:
                 if resp.status == 200:
                     return True, f"Адрес доступен снаружи, {health} ответил 200 OK"

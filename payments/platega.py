@@ -5,6 +5,7 @@ import aiohttp
 
 from database import db
 from logger import log
+from utils import http_session
 
 BASE_URL = "https://app.platega.io"
 TIMEOUT = aiohttp.ClientTimeout(total=30)
@@ -86,7 +87,7 @@ def endpoint_for(body: dict) -> str:
 
 async def send_transaction(body: dict) -> tuple[int, str]:
     path = endpoint_for(body)
-    async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+    async with http_session(TIMEOUT) as session:
         async with session.post(
             f"{BASE_URL}{path}", json=body, headers=await _headers()
         ) as resp:
@@ -124,7 +125,7 @@ async def create_transaction(
 
 
 async def get_transaction(transaction_id: str) -> dict:
-    async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+    async with http_session(TIMEOUT) as session:
         async with session.get(
             f"{BASE_URL}/transaction/{transaction_id}", headers=await _headers()
         ) as resp:
@@ -141,7 +142,7 @@ async def get_transaction(transaction_id: str) -> dict:
 
 async def check_credentials() -> tuple[bool, str]:
     probe = str(uuid.uuid4())
-    async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+    async with http_session(TIMEOUT) as session:
         async with session.get(
             f"{BASE_URL}/transaction/{probe}", headers=await _headers()
         ) as resp:

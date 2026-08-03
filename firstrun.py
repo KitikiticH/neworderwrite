@@ -6,6 +6,7 @@ import aiohttp
 from colorama import Fore as F
 
 from config import BASE_DIR
+from utils import http_session
 
 ENV_FILE = BASE_DIR / ".env"
 TOKEN_PATTERN = re.compile(r"^\d{6,}:[A-Za-z0-9_-]{30,}$")
@@ -59,7 +60,7 @@ async def ask(prompt: str) -> str:
 
 async def verify(token: str) -> tuple[bool, str]:
     try:
-        async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+        async with http_session(TIMEOUT) as session:
             async with session.get(f"{API}/bot{token}/getMe") as resp:
                 data = await resp.json(content_type=None)
     except Exception as exc:

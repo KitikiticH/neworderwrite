@@ -1,8 +1,20 @@
 import secrets
+import ssl
 import string
 from html import escape
 
+import aiohttp
+import certifi
+
 from config import ADM_KEY_FILE, CURRENCY
+
+SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+
+
+def http_session(timeout: aiohttp.ClientTimeout) -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(
+        timeout=timeout, connector=aiohttp.TCPConnector(ssl=SSL_CONTEXT)
+    )
 
 KEY_ALPHABET = string.ascii_uppercase + string.digits
 KEY_BLOCKS = 4
