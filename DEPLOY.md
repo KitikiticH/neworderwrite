@@ -53,13 +53,8 @@ Update.bat
 
 ### Быстрый туннель — для теста
 
-Скачайте `cloudflared-windows-amd64.exe` со
-[страницы релизов Cloudflare](https://github.com/cloudflare/cloudflared/releases),
-положите рядом с ботом и запустите в отдельном окне:
-
-```
-cloudflared-windows-amd64.exe tunnel --url http://localhost:8080
-```
+Запустите `Tunnel.bat` — он сам скачает `cloudflared`, проверит, что бот
+отвечает, и поднимет туннель.
 
 В окне появится адрес вида `https://random-words.trycloudflare.com`.
 Его и вписываете:
